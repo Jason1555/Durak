@@ -1,0 +1,6 @@
+{
+  "name": "Durak",
+  "description": "Play the classic throw-in card game against the computer and learn with an interactive tutorial.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
