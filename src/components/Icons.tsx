@@ -1,15 +1,27 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  ArrowUpDown,
+  Award,
   BookOpen,
   Check,
+  Coins,
+  Eye,
   Flag,
+  Flame,
   Globe,
+  Hand,
+  Info,
+  Lock,
   Menu,
+  Palette,
   Pause,
   Play,
+  RotateCcw,
   Settings,
   Shield,
+  Target,
+  Trophy,
   Volume2,
   VolumeX,
   X,
@@ -29,7 +41,19 @@ export type IconName =
   | 'menu'
   | 'check'
   | 'spark'
-  | 'flag';
+  | 'flag'
+  | 'restart'
+  | 'info'
+  | 'take'
+  | 'sort'
+  | 'trophy'
+  | 'award'
+  | 'target'
+  | 'palette'
+  | 'flame'
+  | 'lock'
+  | 'eye'
+  | 'coins';
 
 export const UiIcon = React.memo(function UiIcon({
   name,
@@ -66,6 +90,30 @@ export const UiIcon = React.memo(function UiIcon({
       return <Shield {...props} />;
     case 'flag':
       return <Flag {...props} />;
+    case 'restart':
+      return <RotateCcw {...props} />;
+    case 'info':
+      return <Info {...props} />;
+    case 'take':
+      return <Hand {...props} />;
+    case 'sort':
+      return <ArrowUpDown {...props} />;
+    case 'trophy':
+      return <Trophy {...props} />;
+    case 'award':
+      return <Award {...props} />;
+    case 'target':
+      return <Target {...props} />;
+    case 'palette':
+      return <Palette {...props} />;
+    case 'flame':
+      return <Flame {...props} />;
+    case 'lock':
+      return <Lock {...props} />;
+    case 'eye':
+      return <Eye {...props} />;
+    case 'coins':
+      return <Coins {...props} />;
   }
 });
 

@@ -7,7 +7,7 @@ export function chooseMove(
   difficulty: Difficulty,
   random: () => number = Math.random,
 ): Move {
-  const { phase, trump, hand, counts, defender, deckCount, pairs, moves } = position;
+  const { phase, deckSize, trump, hand, counts, defender, deckCount, pairs, moves } = position;
   const cards = moves.filter((move): move is Move & { card: CardId } => Boolean(move.card));
   if (!cards.length) return moves[0];
   const value = (card: CardId) => strength(card) + (suit(card) === trump ? 13 : 0);
@@ -20,8 +20,17 @@ export function chooseMove(
 
   if (phase === 'defend') {
     const [best] = [...cards].sort((a, b) => value(a.card) - value(b.card));
-    const spendsTrump = suit(best.card) === trump && suit(pairs[pairs.length - 1].attack) !== trump;
-    if (deckCount > 0 && spendsTrump && strength(best.card) >= 5 && pairs.length === 1 && hand.length >= 4) {
+    const spendsTrump =
+      suit(best.card) === trump && suit(pairs[pairs.length - 1].attack) !== trump;
+    // In 36-card deck strength('J') === 9; in 52-card deck preserve high-trump conservation.
+    const conserveRankIndex = deckSize === 52 ? 8 : 9;
+    if (
+      deckCount > 0 &&
+      spendsTrump &&
+      strength(best.card) >= conserveRankIndex &&
+      pairs.length === 1 &&
+      hand.length >= 4
+    ) {
       return moves.find((move) => move.type === 'take') ?? best;
     }
     return best;

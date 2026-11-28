@@ -1,19 +1,31 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   legalMoves,
+  loadSavedMatch,
   newMatch,
   playMove,
   publicPosition,
-  RANKS,
   resolveRound,
+  revealOpponentSeat,
+  saveMatch,
   suit,
-  SUITS,
   validateMove,
   type CardId,
+  type DeckSize,
   type GameState,
   type Move,
 } from './engine/game';
 import { chooseMove } from './engine/ai';
+import {
+  loadProfile,
+  markTutorialCompleted,
+  PEEK_CARD_COST,
+  recordMatchOutcome,
+  refreshDailyIfNeeded,
+  spendPointsForPeek,
+  type MatchSummaryReward,
+  type PlayerProfile,
+} from './engine/progression';
 import { lessonOutcome, lessons, lessonState } from './engine/tutorial';
 import { languages, localeFor, translate } from './i18n';
 import {
@@ -30,7 +42,7 @@ import { MenuView } from './components/MenuView';
 import { LessonPanel } from './components/LessonPanel';
 import { OpponentSeats, type SeatActionBadge } from './components/OpponentSeats';
 import { TableArena } from './components/TableArena';
-import { HandTray } from './components/HandTray';
+import { HandTray, sortHand } from './components/HandTray';
 import { GameModals, type ModalType } from './components/GameModals';
 import { PlayingCard } from './components/PlayingCard';
 import { preloadGameArt } from './assets/art';
@@ -53,6 +65,7 @@ interface TutorialProgress {
 }
 
 interface ActiveDragInfo {
+  pointerId: number;
   card: CardId;
   canPlay: boolean;
   startX: number;
@@ -65,8 +78,10 @@ interface ActiveDragInfo {
 
 export default function App() {
   const [prefs, setPrefs] = useState<Preferences>(() => loadSettings());
+  const [profile, setProfile] = useState<PlayerProfile>(() => refreshDailyIfNeeded(loadProfile()));
   const [screen, setScreen] = useState<Screen>('menu');
-  const [game, setGame] = useState<GameState | null>(null);
+  const [game, setGame] = useState<GameState | null>(() => loadSavedMatch());
+  const [matchReward, setMatchReward] = useState<MatchSummaryReward | null>(null);
   const [tutorial, setTutorial] = useState<TutorialProgress | null>(null);
   const [modal, setModal] = useState<ModalType>(null);
   const [themePreview, setThemePreview] = useState<CardTheme | null>(null);
@@ -78,14 +93,20 @@ export default function App() {
   const [shakingCard, setShakingCard] = useState<CardId | null>(null);
   const [seatBadge, setSeatBadge] = useState<SeatActionBadge | null>(null);
   const [draggingCard, setDraggingCard] = useState<CardId | null>(null);
+  const [platformMute, setPlatformMute] = useState(() => platformMuted());
 
-  const tipsRef = useRef(false);
+  const tipsRef = useRef(!prefs.firstMatch);
   const seenHintsRef = useRef<Set<string>>(new Set());
   const badgeSeqRef = useRef(0);
   const badgeTimerRef = useRef<number | undefined>(undefined);
   const shakeTimerRef = useRef<number | undefined>(undefined);
   const aiTimerRef = useRef<number | undefined>(undefined);
   const didDragRef = useRef(false);
+
+  const profileRef = useRef(profile);
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
 
   // Zero-rerender drag refs
   const dragInfoRef = useRef<ActiveDragInfo | null>(null);
@@ -130,17 +151,24 @@ export default function App() {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // Audio sync
-  const syncAudio = useCallback(
-    (currentPrefs = prefs, currentModal = modal) => {
-      setAudio(currentPrefs.sound && !platformMuted() && !document.hidden && !currentModal);
-    },
-    [prefs, modal],
-  );
-
+  // Persist active match
   useEffect(() => {
-    syncAudio();
-  }, [syncAudio]);
+    saveMatch(game);
+  }, [game]);
+
+  // Audio sync
+  useEffect(() => {
+    const syncAudioState = () => setAudio(prefs.sound && !platformMute && !document.hidden);
+    syncAudioState();
+    document.addEventListener('visibilitychange', syncAudioState);
+    window.addEventListener('pointerup', unlockAudio);
+    window.addEventListener('keydown', unlockAudio);
+    return () => {
+      document.removeEventListener('visibilitychange', syncAudioState);
+      window.removeEventListener('pointerup', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, [prefs.sound, platformMute]);
 
   // CrazyGames gameplay signal
   const isPlaying =
@@ -152,7 +180,7 @@ export default function App() {
   // Platform initialization & eager background art decoding
   useEffect(() => {
     preloadGameArt();
-    initializePlatform(
+    void initializePlatform(
       (detectedLocale) => {
         setPrefs((prev) => {
           if (prev.chosenLanguage) return prev;
@@ -169,9 +197,9 @@ export default function App() {
           return prev;
         });
       },
-      () => syncAudio(),
+      (muted) => setPlatformMute(muted),
     );
-  }, [syncAudio]);
+  }, []);
 
   const triggerShake = useCallback((card: CardId) => {
     window.clearTimeout(shakeTimerRef.current);
@@ -203,30 +231,32 @@ export default function App() {
   );
 
   const startMatch = useCallback(
-    ({ guided = false }: { guided?: boolean } = {}) => {
+    ({
+      guided = false,
+      opponents,
+      deckSize,
+    }: { guided?: boolean; opponents?: number; deckSize?: DeckSize } = {}) => {
       unlockAudio();
-      const willUseTips = guided || (prefs.completed && !prefs.firstMatch);
+      const willUseTips = guided || !prefs.firstMatch;
       tipsRef.current = willUseTips;
       seenHintsRef.current = new Set();
 
-      let nextPrefs = prefs;
-      if (prefs.completed && !prefs.firstMatch) {
-        nextPrefs = { ...prefs, firstMatch: true };
-        setPrefs(nextPrefs);
-        saveSettings(nextPrefs);
-      }
-
       pendingSnapshotsRef.current = [];
       pendingSourceRectRef.current = null;
-      const freshGame = newMatch({ opponents: nextPrefs.opponents });
+      lastAnimatedGameRef.current = null;
+      const freshGame = newMatch({
+        opponents: opponents ?? prefs.opponents,
+        deckSize: deckSize ?? prefs.deckSize,
+      });
       setGame(freshGame);
+      setMatchReward(null);
       setScreen('game');
       setModal(null);
       setThemePreview(null);
       setSelection(null);
       setFeedback(null);
       setSeatBadge(null);
-      setHint(computeHintForTurn(freshGame, nextPrefs));
+      setHint(computeHintForTurn(freshGame, prefs));
       sound('deal');
     },
     [prefs, computeHintForTurn],
@@ -236,6 +266,7 @@ export default function App() {
     unlockAudio();
     pendingSnapshotsRef.current = [];
     pendingSourceRectRef.current = null;
+    lastAnimatedGameRef.current = null;
     setScreen('tutorial');
     setTutorial({
       step,
@@ -252,12 +283,17 @@ export default function App() {
 
   const leaveTutorial = useCallback(
     (completedAll: boolean) => {
-      if (completedAll && !prefs.completed) {
-        const nextPrefs = { ...prefs, completed: true };
-        setPrefs(nextPrefs);
-        saveSettings(nextPrefs);
+      if (completedAll) {
+        const res = markTutorialCompleted(profileRef.current);
+        setProfile(res.profile);
+        if (!prefs.completed) {
+          const nextPrefs = { ...prefs, completed: true };
+          setPrefs(nextPrefs);
+          saveSettings(nextPrefs);
+        }
       }
       if (game && !game.result) {
+        lastAnimatedGameRef.current = game;
         setScreen('game');
         setModal(null);
         setSelection(null);
@@ -287,11 +323,24 @@ export default function App() {
 
       if (nextState.result) {
         setHint(null);
+        const { profile: updatedProfile, summary } = recordMatchOutcome(
+          profileRef.current,
+          nextState,
+          prefs.difficulty,
+        );
+        setProfile(updatedProfile);
+        setMatchReward(summary);
         setModal('result');
-        sound(nextState.result.loser === 0 ? 'lose' : 'win');
+        sound(nextState.result.loser === null ? 'cleared' : nextState.result.loser === 0 ? 'lose' : 'win');
         if (nextState.result.loser !== null && nextState.result.loser !== 0) {
           happyTime();
         }
+        setPrefs((prev) => {
+          if (prev.firstMatch) return prev;
+          const next = { ...prev, firstMatch: true };
+          saveSettings(next);
+          return next;
+        });
       } else {
         setHint(computeHintForTurn(nextState, prefs));
       }
@@ -299,7 +348,7 @@ export default function App() {
     [prefs, computeHintForTurn, showSeatAction],
   );
 
-  // AI & Round Resolution Scheduling
+  // AI & Round Resolution Scheduling (synced with GPT pacing + human-out speedup)
   useEffect(() => {
     window.clearTimeout(aiTimerRef.current);
 
@@ -310,14 +359,15 @@ export default function App() {
       if (game.actor === 0) return;
 
       const isFast = prefs.speed === 'fast';
-      const delay =
-        game.phase === 'resolve'
+      const delay = game.out?.includes(0)
+        ? game.phase === 'resolve'
+          ? 410
+          : 300
+        : game.phase === 'resolve'
           ? isFast
-            ? 560
-            : 1050
-          : isFast
-            ? 420 + Math.random() * 160
-            : 760 + Math.random() * 320;
+            ? 390
+            : 690
+          : (isFast ? 320 : 510) + Math.random() * (isFast ? 120 : 220);
 
       aiTimerRef.current = window.setTimeout(() => {
         if (document.hidden || modal || screen !== 'game') return;
@@ -335,7 +385,6 @@ export default function App() {
 
     const onVisChange = () => {
       window.clearTimeout(aiTimerRef.current);
-      syncAudio();
       if (!document.hidden) scheduleTurn();
     };
     document.addEventListener('visibilitychange', onVisChange);
@@ -343,15 +392,14 @@ export default function App() {
       window.clearTimeout(aiTimerRef.current);
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [screen, modal, game, prefs.difficulty, prefs.speed, advanceGame, syncAudio]);
+  }, [screen, modal, game, prefs.difficulty, prefs.speed, advanceGame]);
 
-  // Active state depending on game vs tutorial
   const learning = screen === 'tutorial';
   const activeGame = learning ? tutorial?.game ?? null : game;
   const activeLesson = learning && tutorial ? lessons[tutorial.step] : null;
   const neededMove = activeLesson?.move ?? null;
 
-  // GPU Compositor FLIP / Card Flight animations whenever activeGame transitions
+  // GPU Compositor FLIP / Card Flight animations
   useLayoutEffect(() => {
     if (!activeGame || screen === 'menu') {
       lastAnimatedGameRef.current = null;
@@ -374,12 +422,13 @@ export default function App() {
       const stockEl = root.querySelector<HTMLElement>('[data-zone="stock"] .pile-visual');
       const stockRect = stockEl?.getBoundingClientRect() ?? null;
       animateHumanDealCards(root, activeGame.hands[0], stockRect, {
-        duration: fast ? 240 : 380,
-        stagger: fast ? 42 : 72,
+        duration: fast ? 200 : 290,
+        stagger: fast ? 26 : 32,
       });
       const seatCounts = activeGame.hands.slice(1).map((hand, idx) => {
         const seat = idx + 1;
-        const rect = root.querySelector<HTMLElement>(`[data-seat="${seat}"]`)?.getBoundingClientRect() ?? null;
+        const rect =
+          root.querySelector<HTMLElement>(`[data-seat="${seat}"]`)?.getBoundingClientRect() ?? null;
         return { seat, count: hand.length, rect };
       });
       animateOpponentDealBacks(flightLayerRef.current, stockRect, seatCounts, {
@@ -409,10 +458,12 @@ export default function App() {
       let destRect: DOMRect | null = null;
       if (event.type === 'cleared') {
         destRect =
-          root.querySelector<HTMLElement>('[data-zone="discard"] .pile-visual')?.getBoundingClientRect() ??
-          null;
+          root
+            .querySelector<HTMLElement>('[data-zone="discard"] .pile-visual')
+            ?.getBoundingClientRect() ?? null;
       } else if (event.seat === 0) {
-        destRect = root.querySelector<HTMLElement>('[data-zone="hand"]')?.getBoundingClientRect() ?? null;
+        destRect =
+          root.querySelector<HTMLElement>('[data-zone="hand"]')?.getBoundingClientRect() ?? null;
       } else if (event.seat !== undefined) {
         destRect =
           root.querySelector<HTMLElement>(`[data-seat="${event.seat}"]`)?.getBoundingClientRect() ??
@@ -425,7 +476,6 @@ export default function App() {
         isHumanReceiver: event.seat === 0,
       });
 
-      // Animate newly drawn cards from stock slightly after table sweep begins
       if (event.draw) {
         const stockRect =
           root.querySelector<HTMLElement>('[data-zone="stock"] .pile-visual')?.getBoundingClientRect() ??
@@ -541,8 +591,8 @@ export default function App() {
   );
 
   const handleCardClick = useCallback(
-    (card: CardId) => {
-      if (didDragRef.current) {
+    (card: CardId, viaPointer = false) => {
+      if (didDragRef.current && viaPointer) {
         didDragRef.current = false;
         return;
       }
@@ -591,14 +641,35 @@ export default function App() {
   const handlePass = useCallback(() => submitMoveRef.current('pass'), []);
   const handleHideHint = useCallback(() => setHint(null), []);
 
-  // Zero-rerender Pointer Drag & Drop
+  const handlePeekSeat = useCallback(
+    (seat: number) => {
+      if (learning || !game || game.result || modal) return;
+      if (seat <= 0 || seat >= game.hands.length || !game.hands[seat]?.length) return;
+      if (game.peekedSeats?.includes(seat)) return;
+      unlockAudio();
+      const { ok, profile: nextProfile } = spendPointsForPeek(profileRef.current, PEEK_CARD_COST);
+      if (!ok) {
+        sound('error');
+        setFeedback('errNotEnoughPoints');
+        return;
+      }
+      setProfile(nextProfile);
+      setGame((prev) => (prev ? revealOpponentSeat(prev, seat) : prev));
+      setFeedback(null);
+      sound('select');
+    },
+    [learning, game, modal],
+  );
+
+  // Zero-rerender Pointer Drag & Drop with pointerId tracking
   const handleCardPointerDown = useCallback(
     (card: CardId, e: React.PointerEvent<HTMLButtonElement>) => {
-      if (e.button !== 0 || !humanCanAct || !activeGame) return;
+      if (!e.isPrimary || e.button !== 0 || !humanCanAct || !activeGame) return;
       didDragRef.current = false;
       lastOverRef.current = false;
       const canPlay = activeMoves.some((move) => move.card === card);
       dragInfoRef.current = {
+        pointerId: e.pointerId,
         card,
         canPlay,
         startX: e.clientX,
@@ -631,9 +702,20 @@ export default function App() {
       ghost.style.transform = `translate3d(${info.x}px, ${info.y}px, 0) translate(-50%, -62%) rotate(-3deg) scale(1.06)`;
     };
 
+    const resetDrag = () => {
+      if (rafRef.current !== undefined) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = undefined;
+      }
+      arenaRef.current?.classList.remove('drop-active');
+      dragInfoRef.current = null;
+      lastOverRef.current = false;
+      setDraggingCard(null);
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       const info = dragInfoRef.current;
-      if (!info) return;
+      if (!info || e.pointerId !== info.pointerId) return;
 
       info.x = e.clientX;
       info.y = e.clientY;
@@ -665,18 +747,12 @@ export default function App() {
 
     const onPointerUp = (e: PointerEvent) => {
       const info = dragInfoRef.current;
-      if (!info) return;
-
-      if (rafRef.current !== undefined) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = undefined;
-      }
-
-      arenaRef.current?.classList.remove('drop-active');
+      if (!info || e.pointerId !== info.pointerId) return;
 
       const curGame = activeGameRef.current;
-      if (info.active && curGame) {
-        const rect = info.arenaRect ?? (arenaRef.current ? arenaRef.current.getBoundingClientRect() : null);
+      if (info.active && curGame && e.type === 'pointerup') {
+        const rect =
+          info.arenaRect ?? (arenaRef.current ? arenaRef.current.getBoundingClientRect() : null);
         if (isHit(e.clientX, e.clientY, rect)) {
           const ghostRect = ghostRef.current?.getBoundingClientRect() ?? null;
           const type = curGame.phase === 'defend' ? 'defend' : 'attack';
@@ -684,19 +760,19 @@ export default function App() {
         }
       }
 
-      dragInfoRef.current = null;
-      lastOverRef.current = false;
-      setDraggingCard(null);
+      resetDrag();
     };
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('blur', resetDrag);
     return () => {
       if (rafRef.current !== undefined) window.cancelAnimationFrame(rafRef.current);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('blur', resetDrag);
     };
   }, []);
 
@@ -704,8 +780,12 @@ export default function App() {
     if (!modal || modal === 'result') return;
     setThemePreview(null);
     setFocusLangOnModal(false);
+    if (modal === 'profile' && game?.result && screen === 'game') {
+      setModal('result');
+      return;
+    }
     setModal(modal === 'confirmNew' && screen === 'game' ? 'pause' : null);
-  }, [modal, screen]);
+  }, [modal, screen, game]);
 
   const updatePref = useCallback(<K extends keyof Preferences>(key: K, value: Preferences[K]) => {
     setPrefs((prev) => {
@@ -729,17 +809,21 @@ export default function App() {
     [updatePref],
   );
 
-  // Keyboard shortcuts
+  const handleSelectDeckSize = useCallback(
+    (size: DeckSize) => {
+      updatePref('deckSize', size);
+      sound('select');
+    },
+    [updatePref],
+  );
+
+  // Keyboard shortcuts (layout-independent e.code)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (modal) {
-          closeModal();
-        } else if (screen === 'game') {
-          setModal('pause');
-        } else if (screen === 'tutorial') {
-          setModal('lessonMenu');
-        }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.key === 'Escape' && !modal) {
+        if (screen === 'game') setModal('pause');
+        else if (screen === 'tutorial') setModal('lessonMenu');
         return;
       }
 
@@ -747,36 +831,27 @@ export default function App() {
       const targetTag = (e.target as HTMLElement)?.tagName;
       if (targetTag === 'INPUT' || targetTag === 'SELECT') return;
 
-      if (e.key === 's' || e.key === 'S') {
+      if (e.code === 'KeyS') {
         toggleSort();
         return;
       }
 
       if (!humanCanAct) return;
 
-      if ((e.key === 't' || e.key === 'T') && activeMoves.some((m) => m.type === 'take')) {
+      if (e.code === 'KeyT' && activeMoves.some((m) => m.type === 'take')) {
         e.preventDefault();
         submitMove('take');
         return;
       }
 
-      if ((e.key === 'p' || e.key === 'P') && activeMoves.some((m) => m.type === 'pass')) {
+      if (e.code === 'KeyP' && activeMoves.some((m) => m.type === 'pass')) {
         e.preventDefault();
         submitMove('pass');
         return;
       }
 
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const sortedCards = [...activeGame.hands[0]].sort((a, b) =>
-          prefs.sortBy === 'rank'
-            ? Number(suit(a) === activeGame.trump) - Number(suit(b) === activeGame.trump) ||
-              RANKS.indexOf(a.slice(0, -1) as (typeof RANKS)[number]) -
-                RANKS.indexOf(b.slice(0, -1) as (typeof RANKS)[number])
-            : Number(suit(a) === activeGame.trump) - Number(suit(b) === activeGame.trump) ||
-              SUITS.indexOf(suit(a)) - SUITS.indexOf(suit(b)) ||
-              RANKS.indexOf(a.slice(0, -1) as (typeof RANKS)[number]) -
-                RANKS.indexOf(b.slice(0, -1) as (typeof RANKS)[number]),
-        );
+        const sortedCards = sortHand(activeGame.hands[0], activeGame.trump, prefs.sortBy);
         const legalList = sortedCards.filter((c) => activeMoves.some((m) => m.card === c));
         if (!legalList.length) return;
         e.preventDefault();
@@ -789,6 +864,14 @@ export default function App() {
               : legalList.length - 1
             : (curIdx + delta + legalList.length) % legalList.length;
         setSelection(legalList[nextIdx]);
+        if (learning && tutorial?.feedback) {
+          setTutorial({ ...tutorial, feedback: null });
+        } else {
+          setFeedback(null);
+        }
+        shellRef.current
+          ?.querySelector<HTMLButtonElement>(`[data-act="card"][data-card="${legalList[nextIdx]}"]`)
+          ?.focus();
         sound('select');
         return;
       }
@@ -808,8 +891,9 @@ export default function App() {
     humanCanAct,
     activeMoves,
     selection,
+    learning,
+    tutorial,
     prefs.sortBy,
-    closeModal,
     submitMove,
     toggleSort,
   ]);
@@ -827,6 +911,8 @@ export default function App() {
         ref={shellRef}
         className="shell"
         data-theme={activeTheme}
+        data-felt={prefs.feltTheme}
+        data-back={prefs.cardBack}
         data-reduced={reduced ? 'true' : undefined}
       >
         {screen === 'menu' ? (
@@ -834,19 +920,29 @@ export default function App() {
             t={t}
             language={prefs.language}
             opponents={prefs.opponents}
+            deckSize={prefs.deckSize}
             soundEnabled={prefs.sound}
             canResume={Boolean(game && !game.result)}
+            profile={profile}
             onPlay={() => startMatch()}
             onResume={() => {
               unlockAudio();
+              if (game) {
+                lastAnimatedGameRef.current = game;
+                setHint(computeHintForTurn(game, prefs));
+              }
               setScreen('game');
               setModal(null);
             }}
             onNewMatch={() => setModal('confirmNew')}
             onSelectOpponents={handleSelectOpponents}
+            onSelectDeckSize={handleSelectDeckSize}
             onTutorial={() => startLesson(0)}
-            onGuided={() => startMatch({ guided: true })}
             onRules={() => setModal('rules')}
+            onProfile={() => {
+              setProfile((prev) => refreshDailyIfNeeded(prev));
+              setModal('profile');
+            }}
             onSettings={(focusLang) => {
               setThemePreview(prefs.theme);
               setFocusLangOnModal(Boolean(focusLang));
@@ -855,7 +951,7 @@ export default function App() {
             onToggleSound={() => {
               const nextSound = !prefs.sound;
               updatePref('sound', nextSound);
-              setAudio(nextSound && !platformMuted() && !document.hidden);
+              setAudio(nextSound && !platformMute && !document.hidden);
               if (nextSound) {
                 unlockAudio();
                 sound('select');
@@ -882,7 +978,7 @@ export default function App() {
 
               <div className="game-brand">
                 <BrandEmblem />
-                <span>Durak</span>
+                <span>{t('title')}</span>
                 <span className="header-round-sep" aria-hidden="true">·</span>
                 <span className="round-label tabular-nums">
                   {t('round', { n: activeGame.round })}
@@ -890,6 +986,21 @@ export default function App() {
               </div>
 
               <div className="game-nav">
+                {!learning && (
+                  <button
+                    type="button"
+                    className="btn points-hud"
+                    title={`${t('pointsLabel')}: ${profile.points}`}
+                    aria-label={`${t('pointsLabel')}: ${profile.points}`}
+                    onClick={() => {
+                      setProfile((prev) => refreshDailyIfNeeded(prev));
+                      setModal('profile');
+                    }}
+                  >
+                    <UiIcon name="coins" size={16} />
+                    <span className="tabular-nums">{profile.points}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn utility"
@@ -939,7 +1050,15 @@ export default function App() {
             <div
               className={`playfield ${activeGame.hands.length === 4 ? 'has-three-opp' : activeGame.hands.length === 3 ? 'has-two-opp' : 'has-one-opp'}`}
             >
-              <OpponentSeats t={t} game={activeGame} seatBadge={seatBadge} />
+              <OpponentSeats
+                t={t}
+                game={activeGame}
+                seatBadge={seatBadge}
+                canPeek={!learning && !activeGame.result}
+                points={profile.points}
+                peekCost={PEEK_CARD_COST}
+                onPeekSeat={handlePeekSeat}
+              />
 
               <TableArena
                 t={t}
@@ -988,6 +1107,9 @@ export default function App() {
           prefs={prefs}
           themePreview={themePreview}
           loser={game?.result?.loser ?? null}
+          rounds={game?.round ?? 1}
+          profile={profile}
+          matchReward={matchReward}
           focusLanguageOnOpen={focusLangOnModal}
           onClose={closeModal}
           onUpdatePref={updatePref}
@@ -1000,7 +1122,16 @@ export default function App() {
           }}
           onStartNewMatch={() => startMatch()}
           onOpenConfirmNew={() => setModal('confirmNew')}
-          onRematch={() => startMatch()}
+          onOpenProfile={() => {
+            setProfile((prev) => refreshDailyIfNeeded(prev));
+            setModal('profile');
+          }}
+          onRematch={() =>
+            startMatch({
+              opponents: game ? game.hands.length - 1 : prefs.opponents,
+              deckSize: game ? game.deckSize : prefs.deckSize,
+            })
+          }
           onGoMenu={() => {
             setScreen('menu');
             setModal(null);

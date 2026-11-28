@@ -1,3 +1,5 @@
+import type { DeckSize } from './game';
+
 export const themes = ['classic', 'midnight', 'forest', 'contrast'] as const;
 export type CardTheme = (typeof themes)[number];
 export type LanguageCode = 'en' | 'ru' | 'sr' | 'bg' | 'fr' | 'de';
@@ -6,13 +8,19 @@ export type Difficulty = 'casual' | 'standard';
 export type GameSpeed = 'normal' | 'fast';
 export type HandSort = 'suit' | 'rank';
 
+export type CardBackId = 'classic' | 'royal' | 'gilded' | 'crimson';
+export type FeltThemeId = 'emerald' | 'mahogany' | 'sapphire' | 'burgundy';
+
 export interface Preferences {
   language: LanguageCode;
   script: SerbianScript;
   theme: CardTheme;
+  cardBack: CardBackId;
+  feltTheme: FeltThemeId;
   sound: boolean;
   difficulty: Difficulty;
   opponents: 1 | 2 | 3;
+  deckSize: DeckSize;
   reduced: boolean;
   hints: boolean;
   quickPlay: boolean;
@@ -27,9 +35,12 @@ export const defaults: Preferences = {
   language: 'en',
   script: 'cyr',
   theme: 'classic',
+  cardBack: 'classic',
+  feltTheme: 'emerald',
   sound: true,
   difficulty: 'standard',
-  opponents: 3,
+  opponents: 1,
+  deckSize: 36,
   reduced: false,
   hints: true,
   quickPlay: false,
@@ -55,8 +66,11 @@ export function loadSettings(): Preferences {
     language: ['en', 'ru', 'sr', 'bg', 'fr', 'de'],
     script: ['cyr', 'lat'],
     theme: themes,
+    cardBack: ['classic', 'royal', 'gilded', 'crimson'],
+    feltTheme: ['emerald', 'mahogany', 'sapphire', 'burgundy'],
     difficulty: ['casual', 'standard'],
     opponents: [1, 2, 3],
+    deckSize: [36, 52],
     speed: ['normal', 'fast'],
     sortBy: ['suit', 'rank'],
   };

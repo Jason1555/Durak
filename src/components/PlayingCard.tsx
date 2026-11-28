@@ -130,7 +130,7 @@ export const PlayingCard = React.memo(function PlayingCard({
   interactive?: boolean;
   disabled?: boolean;
   pressed?: boolean;
-  onClick?: () => void;
+  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onPointerDown?: (e: React.PointerEvent<HTMLButtonElement>) => void;
   dataCard?: string;
 }) {

@@ -179,7 +179,9 @@ export const TableArena = React.memo(function TableArena({
               </button>
             ) : (
               <>
-                <span className="empty-table-suits" aria-hidden="true">♠ ♥ ♣ ♦</span>
+                <span className="empty-table-suits" aria-hidden="true">
+                  {suitSymbols[game.trump]}
+                </span>
                 <small>{canDropToTable ? t('dropAttack') : t('emptyTable')}</small>
               </>
             )}

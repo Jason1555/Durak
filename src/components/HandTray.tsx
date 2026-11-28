@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { RANKS, rank, suit, SUITS, type CardId, type GameState, type Move } from '../engine/game';
+import { PEEK_CARD_COST } from '../engine/progression';
 import type { HandSort } from '../engine/settings';
 import { PlayingCard } from './PlayingCard';
 import { UiIcon } from './Icons';
@@ -21,7 +22,7 @@ interface HandTrayProps {
   draggingCard: CardId | null;
   shakingCard: CardId | null;
   confirmBtnRef?: React.RefObject<HTMLButtonElement | null>;
-  onCardClick: (card: CardId) => void;
+  onCardClick: (card: CardId, viaPointer?: boolean) => void;
   onCardPointerDown: (card: CardId, e: React.PointerEvent<HTMLButtonElement>) => void;
   onConfirm: () => void;
   onTake: () => void;
@@ -30,20 +31,12 @@ interface HandTrayProps {
   onToggleSort: () => void;
 }
 
-function sortHand(hand: CardId[], trump: GameState['trump'], sortBy: HandSort): CardId[] {
+export function sortHand(hand: CardId[], trump: GameState['trump'], sortBy: HandSort): CardId[] {
   return [...hand].sort((a, b) => {
-    if (sortBy === 'rank') {
-      return (
-        Number(suit(a) === trump) - Number(suit(b) === trump) ||
-        RANKS.indexOf(rank(a)) - RANKS.indexOf(rank(b)) ||
-        SUITS.indexOf(suit(a)) - SUITS.indexOf(suit(b))
-      );
-    }
-    return (
-      Number(suit(a) === trump) - Number(suit(b) === trump) ||
-      SUITS.indexOf(suit(a)) - SUITS.indexOf(suit(b)) ||
-      RANKS.indexOf(rank(a)) - RANKS.indexOf(rank(b))
-    );
+    const trumpDiff = Number(suit(a) === trump) - Number(suit(b) === trump);
+    const suitDiff = SUITS.indexOf(suit(a)) - SUITS.indexOf(suit(b));
+    const rankDiff = RANKS.indexOf(rank(a)) - RANKS.indexOf(rank(b));
+    return trumpDiff || (sortBy === 'rank' ? rankDiff || suitDiff : suitDiff || rankDiff);
   });
 }
 
@@ -136,7 +129,7 @@ export const HandTray = React.memo(function HandTray({
 
   const sublineText =
     sublineMode === 'error'
-      ? t(feedback!)
+      ? t(feedback!, { cost: PEEK_CARD_COST })
       : sublineMode === 'hint'
         ? t(hintKey)
         : sublineMode === 'warn'
@@ -147,12 +140,12 @@ export const HandTray = React.memo(function HandTray({
 
   const count = sorted.length;
   const mid = (count - 1) / 2;
-  const angleStep = count <= 6 ? 2.1 : Math.max(0.8, 16 / count);
-  const arcStep = count <= 6 ? 1.3 : 0.7;
+  const angleStep = Math.min(3, 16 / Math.max(1, count));
+  const arcStep = mid > 0 ? Math.min(2.2, 22 / (mid * mid)) : 0;
 
   return (
     <section className="player-tray">
-      <div className="turn" data-zone="actions">
+      <div className="turn" data-zone="actions" data-your-turn={humanCanAct || undefined}>
         <div className="turn-message" role="status" aria-live="polite">
           <strong>{heading}</strong>
           <div
@@ -179,16 +172,23 @@ export const HandTray = React.memo(function HandTray({
           {canTake && (
             <button
               type="button"
-              className={`btn ${hasAnyCardMove && cardMoveType ? 'outline' : 'primary'}`}
+              className={`btn ${hasAnyCardMove && cardMoveType ? 'outline' : 'warning'}`}
               data-act="take"
               onClick={onTake}
             >
-              {t('take')}
+              <UiIcon name="take" size={17} />
+              <span>{t('take')}</span>
             </button>
           )}
           {canPass && (
-            <button type="button" className="btn outline" data-act="pass" onClick={onPass}>
-              {t('pass')}
+            <button
+              type="button"
+              className={`btn ${quickPlay ? 'primary' : 'outline'}`}
+              data-act="pass"
+              onClick={onPass}
+            >
+              <UiIcon name="check" size={17} />
+              <span>{t('pass')}</span>
             </button>
           )}
           {cardMoveType && (!quickPlay || learning) && (
@@ -200,7 +200,8 @@ export const HandTray = React.memo(function HandTray({
               disabled={!selectedMove}
               onClick={onConfirm}
             >
-              {t(cardMoveType)}
+              <UiIcon name={cardMoveType === 'defend' ? 'spark' : 'arrow'} size={17} />
+              <span>{t(cardMoveType)}</span>
             </button>
           )}
         </div>
@@ -218,13 +219,14 @@ export const HandTray = React.memo(function HandTray({
               onClick={onToggleSort}
               title={sortBy === 'suit' ? t('sortRank') : t('sortSuit')}
             >
+              <UiIcon name="sort" size={15} />
               <span>{sortBy === 'suit' ? t('sortSuit') : t('sortRank')}</span>
             </button>
           )}
         </div>
 
         <div
-          className={`hand ${count > 7 ? 'dense-hand' : ''}`.trim()}
+          className={`hand ${count > 6 ? 'dense-hand' : ''}`.trim()}
           style={{ '--hand-count': count } as React.CSSProperties}
           role="group"
           aria-label={t('yourHand')}
@@ -265,7 +267,7 @@ export const HandTray = React.memo(function HandTray({
                       pressed={isChosen}
                       ariaLabel={ariaLabel}
                       className={`${isLegal ? 'legal' : isEnabled ? 'dimmed' : ''} ${isChosen ? 'selected' : ''} ${isDraggingThis ? 'is-dragging' : ''} ${isShaking ? 'card-shake' : ''}`.trim()}
-                      onClick={() => onCardClick(card)}
+                      onClick={(e) => onCardClick(card, e.detail > 0)}
                       onPointerDown={(e) => onCardPointerDown(card, e)}
                     />
                   </div>
